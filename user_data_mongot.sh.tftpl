@@ -1,0 +1,55 @@
+#!/bin/bash
+set -euo pipefail
+
+hostnamectl set-hostname mongot-1
+
+# Dependencies
+yum install -y wget tar
+
+# Install mongot
+cd /opt
+wget -O mongot.tgz https://downloads.mongodb.org/mongodb-search-community/0.55.0/mongot_community_0.55.0_linux_x86_64.tgz
+mkdir -p /opt/mongot
+ tar -xvf mongot.tgz -C /opt/mongot --strip-components=1
+
+mkdir -p /var/log/mongot /var/lib/mongot
+
+# Ensure mongod user exists for ownership and service user
+if ! id mongod >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /sbin/nologin mongod
+fi
+
+chown -R mongod:mongod /var/log/mongot /var/lib/mongot /opt/mongot || true
+
+# Construct MongoDB URI from private IPs (Terraform injects the CSV of private IPs directly)
+cat >/etc/mongot.conf <<EOF
+net:
+  bindIp: 0.0.0.0
+  port: 27027
+source:
+  mongodb:
+    syncSource:
+      uri: "mongodb://${search_user}:${search_password}@${mongod_private_ips}/?replicaSet=${rs_name}&authSource=admin"
+search:
+  enabled: true
+vectorSearch:
+  enabled: true
+EOF
+
+cat >/etc/systemd/system/mongot.service <<'EOF'
+[Unit]
+Description=MongoDB Search Node (mongot)
+After=network.target
+
+[Service]
+User=mongod
+Group=mongod
+ExecStart=/opt/mongot/mongot --config /etc/mongot.conf
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now mongot

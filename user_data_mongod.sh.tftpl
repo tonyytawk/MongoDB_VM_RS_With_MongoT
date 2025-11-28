@@ -1,0 +1,110 @@
+#!/bin/bash
+set -euo pipefail
+
+# Basic setup
+hostnamectl set-hostname ${hostname}
+
+# Install MongoDB 8.2.2 from tarball (amazon2023 build, works on Amazon Linux family)
+mkdir -p /opt/mongodb
+cd /opt
+curl -L -o mongodb.tgz "https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-amazon2023-8.2.2.tgz"
+tar -xzf mongodb.tgz -C /opt/mongodb --strip-components=1
+
+# Create mongod user and data/log directories
+if ! id mongod >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /sbin/nologin mongod
+fi
+
+mkdir -p /var/lib/mongo /var/log/mongodb
+chown -R mongod:mongod /var/lib/mongo /var/log/mongodb /opt/mongodb
+
+# Create keyFile for replica set authentication
+cat >/etc/mongo-keyfile <<EOF
+${mongo_keyfile}
+EOF
+chown mongod:mongod /etc/mongo-keyfile
+chmod 600 /etc/mongo-keyfile
+
+# Configure mongod
+cat >/etc/mongod.conf <<EOF
+storage:
+  dbPath: /var/lib/mongo
+systemLog:
+  destination: file
+  logAppend: true
+  path: /var/log/mongodb/mongod.log
+net:
+  port: 27017
+  bindIp: 0.0.0.0
+replication:
+  replSetName: "${rs_name}"
+security:
+  authorization: enabled
+  keyFile: /etc/mongo-keyfile
+EOF
+
+# Create systemd service for mongod
+cat >/etc/systemd/system/mongod.service <<'EOF'
+[Unit]
+Description=MongoDB Database Server
+After=network.target
+
+[Service]
+User=mongod
+Group=mongod
+ExecStart=/opt/mongodb/bin/mongod --config /etc/mongod.conf
+Restart=always
+LimitNOFILE=64000
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now mongod
+
+# Only node 0 will initiate the replica set and create users
+if [ "${node_index}" -eq 0 ]; then
+  # Wait for other members to be reachable
+  sleep 60
+
+  cat >/root/init_rs.js <<'RSJS'
+const adminUser = "${mongo_admin_user}";
+const adminPass = "${mongo_admin_password}";
+const searchUser = "${mongo_search_user}";
+const searchPass = "${mongo_search_password}";
+
+// Derive hostnames based on naming convention
+const members = [
+  { _id: 0, host: "mongod-1:27017" },
+  { _id: 1, host: "mongod-2:27017" },
+  { _id: 2, host: "mongod-3:27017" }
+];
+
+rs.initiate({ _id: "${rs_name}", members });
+
+// Wait for PRIMARY
+while (true) {
+  const status = rs.status();
+  if (status.members && status.members.some(m => m.stateStr === "PRIMARY")) {
+    break;
+  }
+  sleep(1000);
+}
+
+// Create admin user
+use("admin");
+db.createUser({ user: adminUser, pwd: adminPass, roles:["root"] });
+
+// Authenticate as admin and create search user
+db.auth(adminUser, adminPass);
+db.createUser({
+  user: searchUser,
+  pwd: searchPass,
+  roles:[{ role:"readWrite", db:"admin" }]
+});
+RSJS
+
+  # Run initialization script
+  /opt/mongodb/bin/mongosh < /root/init_rs.js || true
+fi

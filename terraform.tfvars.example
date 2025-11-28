@@ -1,0 +1,14 @@
+aws_region          = "me-south-1"
+aws_az              = "me-south-1a"
+ec2_instance_type   = "t3.xlarge"
+ec2_ami_id          = "ami-xxxxxxxx" # TODO: set to a RHEL/Rocky/CentOS-compatible AMI in me-south-1
+ssh_key_name        = "mongot-key"
+ssh_public_key_path = "~/.ssh/id_rsa.pub"
+
+ssh_allowed_cidrs = ["0.0.0.0/0"]
+
+mongo_replset_name   = "rs0"
+mongo_admin_user     = "admin"
+mongo_admin_password = "Admin123!"      # change
+mongo_search_user    = "search-sync-source"
+mongo_search_password= "SearchPass123!" # change
